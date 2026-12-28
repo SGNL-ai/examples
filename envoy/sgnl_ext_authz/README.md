@@ -22,6 +22,17 @@ This Envoy external authorization service is a gRPC server which accepts an auth
 See our [Help Guides](https://help.sgnl.ai) for steps on configuring data sources and policies.
 
 
+## Security
+
+This is example code. Read these points before you copy it.
+
+- The authorization service trusts the `principal` request header. A client that can send this header can act as any user. The sample Envoy configuration removes the header from every inbound request. It then sets the header from the `sub` claim of a verified JWT. Keep both steps in any configuration that you build from this sample.
+- The sample JWT settings use a placeholder key. Replace the issuer, the audience and the key with the values from your identity provider. Use a claim whose value is the principal ID in SGNL.
+- The authorization service listens on `127.0.0.1` by default. Set `listen_address` only when Envoy runs on another host. The gRPC port has no TLS and no authentication, so restrict network access to it.
+- Keep `failure_mode_allow` set to `false` in the Envoy configuration. If it is `true`, Envoy allows every request when the authorization service is down.
+- Use an `https://` URL for `sgnl_url`.
+- Run the unit tests with `go test ./...` after you change the service.
+
 ## Steps For Running The Example
 
 
@@ -49,6 +60,8 @@ See our [Help Guides](https://help.sgnl.ai) for steps on configuring data source
 
 	 ```"log_level": {Info, Error, Or Debug}```
 
+	 Optional: ```"listen_address": "{address}"``` sets the address that the service listens on. The default is ```127.0.0.1```.
+
 
 6. Start the authorization service.
    
@@ -63,17 +76,20 @@ See our [Help Guides](https://help.sgnl.ai) for steps on configuring data source
 
 8. Change to the ```/envoy_config``` directory and the ```sgnl_ext_authz.yaml``` Envoy configuration file.
 
-9.  Ensure the ext-authz cluster configuration section has a valid IP address and port for the authorization service. Save configuration changes if any.
+9.  Ensure the ext-authz cluster configuration section has a valid IP address and port for the authorization service. If Envoy runs on a different host from the authorization service, also set ```listen_address``` in the service configuration. Save configuration changes if any.
 
-10. Run Envoy with the updated configuration file.
+10. In the ```jwt_authn``` filter, replace the placeholder issuer, audience and key with the values from your identity provider.
+
+11. Run Envoy with the updated configuration file.
 
     ```envoy -c ./sgnl_ext_authz.yaml -l info```
 
 # Test With Postman
 1. Create a new request and set the HTTP verb (e.g., POST) to the verb implemented by your backend API.
 2. Set the URL to your Envoy proxy endpoint and URI (e.g., https://host/api/endpoint).
-3. Set a principal header with the principal value you want to send to the authorization service:
-   ```Header Name: principal Value: user@domain.com```
+3. Set an ```Authorization``` header with a JWT from your identity provider:
+   ```Header Name: Authorization Value: Bearer {jwt}```
+   Envoy verifies the token and sets the ```principal``` header from its ```sub``` claim. A ```principal``` header that you send yourself is removed.
 4. Send the request.
 
 # Congratulations

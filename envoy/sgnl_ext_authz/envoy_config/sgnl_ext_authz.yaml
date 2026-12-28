@@ -21,6 +21,11 @@ static_resources:
         typed_config:  
           "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
           stat_prefix: ingress_http
+          # Make Envoy resolve "." and ".." segments and repeated slashes before it
+          # calls the authorization service. SGNL then evaluates the same path that
+          # the backend receives.
+          normalize_path: true
+          merge_slashes: true
           route_config:
             name: local_route
             virtual_hosts:
@@ -44,10 +49,44 @@ static_resources:
                         x-forwarded-host: original-host-as-context  
                                           
           http_filters:  
+          # The authorization service trusts the "principal" request header. Envoy must
+          # set that header from a verified credential, and a client must never be able
+          # to send it. The first two filters do this. Do not remove them.
+          - name: envoy.filters.http.header_mutation
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutation
+              mutations:
+                request_mutations:
+                - remove: principal
+          - name: envoy.filters.http.jwt_authn
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication
+              providers:
+                sample_idp:
+                  issuer: https://idp.example.com/
+                  audiences:
+                  - sgnl-envoy-example
+                  # Placeholder public key. Replace it with the signing keys of your
+                  # identity provider, or use remote_jwks.
+                  local_jwks:
+                    inline_string: '{"keys":[{"alg":"ES256","crv":"P-256","kid":"k1","kty":"EC","use":"sig","x":"rJE5Fh7Yw5_QwrLFDDxgUP5SNVLHrxBK__su5ok-L-0","y":"Ios8T0qvpg1l9WfEqA_X8fl81DaGA0VGARrtQj5kDjo"}]}'
+                  # Copy the verified claim to the header that the authorization service reads.
+                  # Use a claim whose value is the principal ID in SGNL.
+                  claim_to_headers:
+                  - header_name: principal
+                    claim_name: sub
+              rules:
+              - match:
+                  prefix: "/"
+                requires:
+                  provider_name: sample_idp
           - name: envoy.filters.http.ext_authz
             typed_config:
               "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz
               transport_api_version: V3
+              # Keep this false. If true, Envoy allows every request when the
+              # authorization service is down.
+              failure_mode_allow: false
               grpc_service:
                 envoy_grpc:
                   cluster_name: ext-authz

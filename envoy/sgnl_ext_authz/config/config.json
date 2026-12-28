@@ -6,6 +6,7 @@
 		"base_config": {
 			"sgnl_url": "{{SGNL Access API Endpoint}}",
 			"service_port": 8223,
+			"listen_address": "127.0.0.1",
 			"log_level": "Info"
 		}
 	}
