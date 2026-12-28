@@ -11,6 +11,8 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
+	"time"
 
 	"golang.org/x/net/context"
 	"google.golang.org/grpc"
@@ -65,9 +67,13 @@ var (
 	service_bearer_token = ""
 	log_level            = ""
 	sgnl_port_str        = ""
+	listen_address       = "127.0.0.1"
+	sgnl_timeout         = 4 * time.Second // keep below the ext_authz timeout in the Envoy config
 )
 
-type healthServer struct{}
+type healthServer struct {
+	healthpb.UnimplementedHealthServer
+}
 
 func (s *healthServer) Check(ctx context.Context, in *healthpb.HealthCheckRequest) (*healthpb.HealthCheckResponse, error) {
 	log.Debug("SGNL ext_authz health Ok.")
@@ -86,95 +92,99 @@ type sgnlServer struct{}
 func (a *sgnlServer) Check(ctx context.Context, req *auth.CheckRequest) (*auth.CheckResponse, error) {
 	log.Println("SGNL Authorization called gRPC Check()")
 
-	b, err := json.MarshalIndent(req.Attributes.Request.Http.Headers, "", "  ")
+	// Nil-safe getters: an empty CheckRequest must not crash the service.
+	httpReq := req.GetAttributes().GetRequest().GetHttp()
+	if httpReq == nil {
+		return denied("Malformed authorization request."), nil
+	}
+
+	b, err := json.MarshalIndent(httpReq.GetHeaders(), "", "  ")
 	if err == nil {
 		log.Debug("Inbound Headers: ")
 		log.Debug((string(b)))
 	}
 
-	ct, err := json.MarshalIndent(req.Attributes.ContextExtensions, "", "  ")
+	ct, err := json.MarshalIndent(req.GetAttributes().GetContextExtensions(), "", "  ")
 	if err == nil {
 		log.Debug("Context:")
 		log.Debug((string(ct)))
 	}
 
 	// Get principal from request.
+	// NOTE: this header must be set by Envoy from a verified credential
+	// (jwt_authn claim_to_headers / mTLS) and stripped from client input.
 
-	principalHeader := req.Attributes.Request.Http.Headers["principal"]
+	principalHeader := httpReq.GetHeaders()["principal"]
 
-	// Get URI from request.
+	// Get URI from request. The asset is the path only; drop the query string.
 
-	path := req.Attributes.Request.Http.Path
+	path, _, _ := strings.Cut(httpReq.GetPath(), "?")
 
 	// Get HTTP method from request.
 
-	method := req.Attributes.Request.Http.Method
+	method := httpReq.GetMethod()
 
 	if len(principalHeader) > 0 {
 
-		// Construct the SGNL access service query string.
-
-		principalJson := `{"Id":"` + principalHeader + `"}`
-
-		queriesJson := `[{"assetID":"` + path + `","action":"` + method + `"}]`
-
-		// Initialize the query variable as an array of SGNL queries, based on the queries struct.
-		var queries []Queries
-		var principal Principal
-
-		// Unmarshall the query string into the query array struct.
-
-		json.Unmarshal([]byte(queriesJson), &queries)
-
-		// Unmarshall the principal string into the principal struct.
-
-		json.Unmarshal([]byte(principalJson), &principal)
-
-		// Build final JSON request body using the SGNL request struct.
+		// Build the request body from struct fields; never concatenate JSON.
 
 		sgnlReq1 := &sgnlRequest{
-			Principal: principal,
-			Queries:   queries}
+			Principal: Principal{Id: principalHeader},
+			Queries:   []Queries{{AssetID: path, Action: method}}}
 
-		// Finally marshall the JSON into a final request variable containing the JSON request body.
-
-		sgnlReq2, _ := json.Marshal(sgnlReq1)
+		sgnlReq2, err := json.Marshal(sgnlReq1)
+		if err != nil {
+			log.Error("SGNL ERROR: Could not encode request to the SGNL access service: ", err)
+			return denied("SGNL Authorization Result: Denied"), nil
+		}
 
 		// Initialize http client
 
-		client := &http.Client{}
+		client := &http.Client{Timeout: sgnl_timeout}
 
 		// Initialize request
 
-		req, err := http.NewRequest("POST", sgnl_url, bytes.NewBuffer(sgnlReq2))
+		sgnlHTTPReq, err := http.NewRequestWithContext(ctx, "POST", sgnl_url, bytes.NewBuffer(sgnlReq2))
 
 		if err != nil {
 			log.Error("SGNL ERROR: Could not initialize request to the SGNL access service.")
+			return denied("SGNL Authorization Result: Denied"), nil
 		}
 
 		// Add headers to request
 
-		req.Header.Add("Authorization", service_bearer_token)
-		req.Header.Add("Content-Type", "application/json")
+		sgnlHTTPReq.Header.Add("Authorization", service_bearer_token)
+		sgnlHTTPReq.Header.Add("Content-Type", "application/json")
 
 		// Make the request to the SGNL Access Service API
-		resp, err := client.Do(req)
+		resp, err := client.Do(sgnlHTTPReq)
 
 		if err != nil {
 			log.Error("SGNL ERROR: Error while making the request to SGNL access service, ", err)
+			return denied("SGNL Authorization Result: Denied"), nil
 		}
 
 		defer resp.Body.Close()
-		body, err := io.ReadAll(resp.Body)
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if err != nil || resp.StatusCode != http.StatusOK {
+			log.Error("SGNL ERROR: unexpected response from the access service, status ", resp.StatusCode)
+			return denied("SGNL Authorization Result: Denied"), nil
+		}
 
 		var jsonResponse sgnlResponse
 
 		// Unmarshal response into the jsonResponse struct.
 
-		json.Unmarshal([]byte(body), &jsonResponse)
+		if err := json.Unmarshal(body, &jsonResponse); err != nil {
+			log.Error("SGNL Error: could not unmarshal json response from the access service: ", err)
+			return denied("SGNL Authorization Result: Denied"), nil
+		}
 
-		if err != nil {
-			log.Error("SGNL Error: could not unmarshal json response from the access service: %s\n", err)
+		// Exactly one decision, for the asset and action that were asked about.
+		if len(jsonResponse.Decisions) != 1 ||
+			jsonResponse.Decisions[0].AssetID != path || jsonResponse.Decisions[0].Action != method {
+			log.Error("SGNL ERROR: access service response does not match the query.")
+			return denied("SGNL Authorization Result: Denied"), nil
 		}
 
 		// Check SGNL decision. If allowed, return ok. If not allowed, then return PERMISSION_DENIED and 403 Forbidden.
@@ -235,6 +245,35 @@ func (a *sgnlServer) Check(ctx context.Context, req *auth.CheckRequest) (*auth.C
 	}, nil
 }
 
+// denied returns a PERMISSION_DENIED / 403 response; used on every error path (fail closed).
+func denied(body string) *auth.CheckResponse {
+	return &auth.CheckResponse{
+		Status: &rpcstatus.Status{Code: int32(rpc.PERMISSION_DENIED)},
+		HttpResponse: &auth.CheckResponse_DeniedResponse{
+			DeniedResponse: &auth.DeniedHttpResponse{
+				Status: &envoy_type.HttpStatus{Code: envoy_type.StatusCode_Forbidden},
+				Body:   body,
+			},
+		},
+	}
+}
+
+// recoverInterceptor turns a handler panic into a gRPC error instead of killing the process.
+func recoverInterceptor(ctx context.Context, req interface{}, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (resp interface{}, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Error("SGNL ERROR: recovered from panic in handler: ", r)
+			resp, err = nil, status.Error(codes.Internal, "internal error")
+		}
+	}()
+	return handler(ctx, req)
+}
+
+// listenAddr joins a host and a port. It accepts an IPv6 host with or without brackets.
+func listenAddr(host, port string) string {
+	return net.JoinHostPort(strings.Trim(host, "[]"), port)
+}
+
 func main() {
 
 	// Set log format to JSON.
@@ -278,6 +317,13 @@ func main() {
 			sgnl_port_str = ":" + viper.GetString("service.base_config.service_port")
 		}
 
+		// Optional. The default is loopback, so only a local Envoy can reach the service.
+		// Set a different address only when Envoy runs on another host, and protect the port.
+
+		if v := viper.GetString("service.base_config.listen_address"); len(v) > 0 {
+			listen_address = v
+		}
+
 		if len(viper.GetString("service.base_config.log_level")) == 0 {
 			log.Error("Missing log_level configuration. Check config file.")
 			os.Exit(1)
@@ -301,7 +347,7 @@ func main() {
 		}
 
 		// Create the listener.
-		grpcport := flag.String("grpcport", sgnl_port_str, "grpcport")
+		grpcport := flag.String("grpcport", listenAddr(listen_address, viper.GetString("service.base_config.service_port")), "grpcport")
 		listener, err := net.Listen("tcp", *grpcport)
 
 		if err != nil {
@@ -311,10 +357,7 @@ func main() {
 
 		// Limit concurrent streams to 10.
 
-		options := []grpc.ServerOption{grpc.MaxConcurrentStreams(10)}
-
-		//Append to opts.
-		options = append(options)
+		options := []grpc.ServerOption{grpc.MaxConcurrentStreams(10), grpc.UnaryInterceptor(recoverInterceptor)}
 
 		//Create gRPC server.
 
