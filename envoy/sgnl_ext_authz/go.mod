@@ -1,6 +1,6 @@
 module github.com/SGNL-ai/examples/envoy/sgnl_ext_authz
 
-go 1.26.0
+go 1.27.5
 
 require (
 	github.com/envoyproxy/go-control-plane/envoy v1.37.0

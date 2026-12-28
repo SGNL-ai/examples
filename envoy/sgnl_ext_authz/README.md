@@ -14,7 +14,7 @@ This Envoy external authorization service is a gRPC server which accepts an auth
  
 6. You will need Git to clone this examples repository. You can follow the steps to install Git [here](https://github.com/git-guides/install-git).
 
-7. You have a Go development environment. You can install Go by following this [link](https://go.dev/doc/install).
+7. You have a Go development environment, version 1.27.5 or later. You can install Go by following this [link](https://go.dev/doc/install).
 
 8. Finally, you will need an API testing tool such as [Postman](https://www.postman.com/). 
 
