@@ -68,7 +68,7 @@ var (
 	log_level            = ""
 	sgnl_port_str        = ""
 	listen_address       = "127.0.0.1"
-	sgnl_timeout         = 10 * time.Second
+	sgnl_timeout         = 4 * time.Second // keep below the ext_authz timeout in the Envoy config
 )
 
 type healthServer struct {
@@ -269,6 +269,11 @@ func recoverInterceptor(ctx context.Context, req interface{}, _ *grpc.UnaryServe
 	return handler(ctx, req)
 }
 
+// listenAddr joins a host and a port. It accepts an IPv6 host with or without brackets.
+func listenAddr(host, port string) string {
+	return net.JoinHostPort(strings.Trim(host, "[]"), port)
+}
+
 func main() {
 
 	// Set log format to JSON.
@@ -342,7 +347,7 @@ func main() {
 		}
 
 		// Create the listener.
-		grpcport := flag.String("grpcport", net.JoinHostPort(listen_address, viper.GetString("service.base_config.service_port")), "grpcport")
+		grpcport := flag.String("grpcport", listenAddr(listen_address, viper.GetString("service.base_config.service_port")), "grpcport")
 		listener, err := net.Listen("tcp", *grpcport)
 
 		if err != nil {

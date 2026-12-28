@@ -31,6 +31,11 @@ This is example code. Read these points before you copy it.
 - The authorization service listens on `127.0.0.1` by default. Set `listen_address` only when Envoy runs on another host. The gRPC port has no TLS and no authentication, so restrict network access to it.
 - Keep `failure_mode_allow` set to `false` in the Envoy configuration. If it is `true`, Envoy allows every request when the authorization service is down.
 - Use an `https://` URL for `sgnl_url`.
+- The query string is not part of the asset ID that SGNL evaluates. Write policies for the path only.
+- Envoy removes the `Authorization` header and the `access_token` query parameter before it forwards a request to the backend.
+- Envoy accepts a token that has no `exp` claim. Make sure that your identity provider always sets `exp`.
+- The JWT check applies to routes under the `/` prefix. Requests such as `OPTIONS *` do not match it. Do not add a route that handles them without the same filters.
+- Envoy waits 5 seconds for the authorization service (`timeout` in the `grpc_service` block). The service waits 4 seconds for SGNL (`sgnl_timeout` in the code). If you change one value, keep the Envoy value higher.
 - Run the unit tests with `go test ./...` after you change the service.
 
 ## Steps For Running The Example

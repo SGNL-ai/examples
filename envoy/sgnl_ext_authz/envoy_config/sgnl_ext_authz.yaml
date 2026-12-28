@@ -26,6 +26,9 @@ static_resources:
           # the backend receives.
           normalize_path: true
           merge_slashes: true
+          # Decode %2F and %5C before the authorization call, so that SGNL and the
+          # backend see the same path even when the backend decodes them.
+          path_with_escaped_slashes_action: UNESCAPE_AND_FORWARD
           route_config:
             name: local_route
             virtual_hosts:
@@ -88,6 +91,9 @@ static_resources:
               # authorization service is down.
               failure_mode_allow: false
               grpc_service:
+                # The default is 0.2s, which is too short for a call to SGNL. Keep this
+                # value above sgnl_timeout in sgnl_grpc_server.go (4s).
+                timeout: 5s
                 envoy_grpc:
                   cluster_name: ext-authz
           - name: envoy.filters.http.router

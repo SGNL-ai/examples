@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -192,6 +193,12 @@ func TestSGNLFailuresAreDenied(t *testing.T) {
 		"200 other action":       fixedHandler(200, `{"decisions":[{"action":"POST","assetId":"/public","decision":"Allow"}]}`),
 		"200 unknown decision":   fixedHandler(200, `{"decisions":[{"action":"GET","assetId":"/public","decision":"allow"}]}`),
 		"200 decision is absent": fixedHandler(200, `{"decisions":[{"action":"GET","assetId":"/public"}]}`),
+		"500 with allow body":    fixedHandler(500, `{"decisions":[{"action":"GET","assetId":"/public","decision":"Allow"}]}`),
+		"200 allow body over the size limit": func(w http.ResponseWriter, r *http.Request) {
+			io.WriteString(w, `{"decisions":[{"action":"GET","assetId":"/public","decision":"Allow"}],"pad":"`)
+			io.WriteString(w, strings.Repeat("a", 2<<20))
+			io.WriteString(w, `"}`)
+		},
 	}
 	for name, h := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -229,6 +236,20 @@ func TestSlowSGNLTimesOut(t *testing.T) {
 	mustDeny(t, checkReq("alice", "/public"))
 	if d := time.Since(start); d > 3*time.Second {
 		t.Errorf("Check took %v, want about the 200ms timeout", d)
+	}
+}
+
+func TestListenAddr(t *testing.T) {
+	cases := map[string]string{
+		"127.0.0.1": "127.0.0.1:8223",
+		"::1":       "[::1]:8223",
+		"[::1]":     "[::1]:8223",
+		"localhost": "localhost:8223",
+	}
+	for host, want := range cases {
+		if got := listenAddr(host, "8223"); got != want {
+			t.Errorf("listenAddr(%q) = %q, want %q", host, got, want)
+		}
 	}
 }
 
